@@ -1,6 +1,7 @@
 /* =========================================================
-   GRAVITY FLIP RUNNER
-   A neon endless runner. Flip gravity to dodge the spikes.
+   GRAVITY FLIP RUNNER  (vertical / portrait edition)
+   Climb upward forever. Gravity pulls you sideways onto the
+   LEFT or RIGHT wall. Tap to flip walls and dodge the spikes.
    Pure HTML5 Canvas + JavaScript — no libraries.
    ========================================================= */
 
@@ -22,15 +23,19 @@
     canvas.height = Math.round(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
-    // Keep the flip feel consistent no matter how tall the screen is
-    GRAVITY = Math.max(2000, H * 5.2);
+    // Sideways gravity scaled to the gap between walls, so a flip always
+    // takes about the same time no matter the screen width.
+    GRAVITY = Math.max(2200, (W - WALL * 2 - PW) * 8);
 
-    // When not mid-run (menu / game-over), keep the player parked on its
-    // surface and refresh the starfield for the new dimensions.
-    if (player && state !== STATE.PLAY) {
-      player.x = W * 0.22;
-      player.y = player.gDir === 1 ? H - GROUND - PH : GROUND;
-      makeStars();
+    if (player) {
+      player.y = H * PLAYER_Y;
+      if (state !== STATE.PLAY) {
+        player.gDir = -1;
+        player.x = WALL;
+        makeStars();
+      } else if (player.grounded) {
+        player.x = player.gDir === -1 ? WALL : W - WALL - PW;
+      }
     }
   }
   window.addEventListener("resize", resize);
@@ -51,12 +56,15 @@
   document.getElementById("resume-btn").addEventListener("click", togglePause);
 
   // ---------- Game constants ----------
-  const GROUND = 46;          // thickness of floor / ceiling band
+  const WALL = 44;            // thickness of the left / right neon walls
   const PW = 34, PH = 34;     // player size
-  let GRAVITY = 2600;         // px / s^2 — recalculated per screen height in resize()
-  const START_SPEED = 330;    // px / s
-  const MAX_SPEED = 680;
-  const ACCEL = 6;            // speed gained per second
+  const PLAYER_Y = 0.70;      // player's fixed vertical position (fraction of H)
+  const SPIKE_DEPTH = 40;     // how far a spike juts out from its wall
+  let GRAVITY = 2600;         // sideways px / s^2 — set per width in resize()
+  const START_SPEED = 300;    // scroll px / s
+  const MAX_SPEED = 640;
+  const ACCEL = 6;            // scroll speed gained per second
+  const KICK = 120;           // little push when you flip off a wall
 
   const STATE = { START: 0, PLAY: 1, PAUSE: 2, OVER: 3 };
 
@@ -67,19 +75,16 @@
   // ---------- Game state ----------
   let state = STATE.START;
   let player, obstacles, orbs, particles, stars;
-  let speed, distance, score, spawnX, shake, lastTime, orbScore;
+  let speed, distance, score, orbScore, sinceSpawn, nextGap, shake, lastTime;
 
   function reset() {
     player = {
-      x: W * 0.22,
-      y: H - GROUND - PH,
-      w: PW,
-      h: PH,
-      vy: 0,
-      gDir: 1,          // 1 = gravity down, -1 = gravity up
+      x: WALL,
+      y: H * PLAYER_Y,
+      vx: 0,
+      gDir: -1,        // -1 = stuck to LEFT wall, 1 = stuck to RIGHT wall
       grounded: true,
       trail: [],
-      rot: 0,
     };
     obstacles = [];
     orbs = [];
@@ -88,7 +93,8 @@
     distance = 0;
     score = 0;
     orbScore = 0;
-    spawnX = W + 500;   // runway before the first spike
+    sinceSpawn = 0;
+    nextGap = 260;    // runway before the first spike
     shake = 0;
     makeStars();
   }
@@ -99,8 +105,8 @@
     const n = 60;
     for (let i = 0; i < n; i++) {
       stars.push({
-        x: Math.random() * W,
-        y: GROUND + Math.random() * (H - GROUND * 2),
+        x: WALL + Math.random() * (W - WALL * 2),
+        y: Math.random() * H,
         r: Math.random() * 1.8 + 0.4,
         z: Math.random() * 0.7 + 0.3, // parallax depth
       });
@@ -109,33 +115,26 @@
 
   // ---------- Obstacle spawning ----------
   function spawnObstacle() {
-    // Difficulty scales with speed
-    const t = (speed - START_SPEED) / (MAX_SPEED - START_SPEED); // 0..1
-    const onCeiling = Math.random() < 0.5;
-    const spikeCount = Math.random() < 0.35 + t * 0.3 ? 2 : 1;
-    const spikeW = 34;
+    const t = (speed - START_SPEED) / (MAX_SPEED - START_SPEED); // 0..1 difficulty
+    const onRight = Math.random() < 0.5;
+    const count = Math.random() < 0.35 + t * 0.3 ? 2 : 1;
+    const len = 42 + Math.random() * 16;
 
-    for (let i = 0; i < spikeCount; i++) {
+    for (let i = 0; i < count; i++) {
       obstacles.push({
-        x: spawnX + i * spikeW,
-        w: spikeW,
-        h: 40 + Math.random() * 14,
-        ceiling: onCeiling,
-        passed: false,
+        y: -len - i * (len + 6),   // stacked just above the top edge
+        len,
+        right: onRight,
       });
     }
 
-    // Sometimes drop a collectible orb on the opposite (safe) side
+    // Collectible orb in the middle lane — grab it while flipping across
     if (Math.random() < 0.6) {
-      const oy = onCeiling
-        ? H - GROUND - 60 - Math.random() * 40
-        : GROUND + 40 + Math.random() * 40;
-      orbs.push({ x: spawnX + spikeW * spikeCount + 60, y: oy, r: 11, got: false, pulse: Math.random() * 6 });
+      orbs.push({ x: W / 2 + (Math.random() - 0.5) * 40, y: -40, r: 11, got: false, pulse: Math.random() * 6 });
     }
 
-    // Gap before next spawn — shrinks as speed rises but stays fair
-    const gap = 260 + Math.random() * 160 - t * 60;
-    spawnX += spikeW * spikeCount + gap;
+    // Gap (vertical) before the next spawn — tighter as you speed up
+    nextGap = 240 + Math.random() * 150 - t * 60;
   }
 
   // ---------- Particles ----------
@@ -159,16 +158,16 @@
     if (state !== STATE.PLAY) return;
     player.gDir *= -1;
     player.grounded = false;
-    player.vy = player.gDir * 120; // little kick off the surface
+    player.vx = player.gDir * KICK;
     burst(player.x + PW / 2, player.y + PH / 2, "#00f0ff", 10, 160);
     sfx("flip");
   }
 
   function onKey(e) {
-    if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
+    if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW" ||
+        e.code === "ArrowLeft" || e.code === "ArrowRight") {
       e.preventDefault();
-      if (state === STATE.START) startGame();
-      else if (state === STATE.OVER) startGame();
+      if (state === STATE.START || state === STATE.OVER) startGame();
       else flip();
     } else if (e.code === "KeyP" || e.code === "Escape") {
       togglePause();
@@ -179,7 +178,6 @@
   window.addEventListener("keydown", onKey);
 
   function onPointer(e) {
-    // Ignore clicks that land on UI buttons
     if (e.target.closest(".btn")) return;
     if (state === STATE.PLAY) {
       e.preventDefault();
@@ -246,69 +244,66 @@
     finalScoreEl.textContent = score;
     finalBestEl.textContent = best;
     newBestEl.classList.toggle("hidden", !newRecord);
-    // Slight delay so the death particles are visible
     setTimeout(() => overScreen.classList.remove("hidden"), 350);
   }
 
-  // ---------- Collision helpers ----------
+  // ---------- Collision helper ----------
   function hit(a, b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   }
 
   // ---------- Update ----------
   function update(dt) {
-    // Speed ramps up
     speed = Math.min(MAX_SPEED, speed + ACCEL * dt);
-    const dx = speed * dt;
-    distance += dx;
+    const dy = speed * dt;       // how far the world scrolls down this frame
+    distance += dy;
 
-    // Score from distance
-    const newScore = Math.floor(distance / 12);
-    score = newScore + orbScore;
+    score = Math.floor(distance / 12) + orbScore;
     scoreEl.textContent = score;
 
-    // Player physics
-    player.vy += GRAVITY * player.gDir * dt;
-    player.y += player.vy * dt;
+    // Player sideways physics (vertical position stays fixed)
+    player.vx += GRAVITY * player.gDir * dt;
+    player.x += player.vx * dt;
 
-    const floorTop = H - GROUND - PH;
-    const ceilBottom = GROUND;
-    if (player.gDir === 1 && player.y >= floorTop) {
-      player.y = floorTop; player.vy = 0; player.grounded = true;
-    } else if (player.gDir === -1 && player.y <= ceilBottom) {
-      player.y = ceilBottom; player.vy = 0; player.grounded = true;
+    const leftX = WALL;
+    const rightX = W - WALL - PW;
+    if (player.gDir === -1 && player.x <= leftX) {
+      player.x = leftX; player.vx = 0; player.grounded = true;
+    } else if (player.gDir === 1 && player.x >= rightX) {
+      player.x = rightX; player.vx = 0; player.grounded = true;
     }
-    player.rot += dx * 0.02;
 
     // Trail
     player.trail.unshift({ x: player.x + PW / 2, y: player.y + PH / 2 });
     if (player.trail.length > 12) player.trail.pop();
 
-    // Spawn obstacles — spawnX scrolls left with the world; when the next
-    // spawn point reaches the spawn zone, drop an obstacle and push it forward.
-    spawnX -= dx;
-    while (spawnX < W + 200) spawnObstacle();
-
-    // Move & check obstacles
-    for (const o of obstacles) {
-      o.x -= dx;
-      // Build a slightly forgiving hitbox for the spike
-      const pad = 6;
-      const box = o.ceiling
-        ? { x: o.x + pad, y: GROUND, w: o.w - pad * 2, h: o.h }
-        : { x: o.x + pad, y: H - GROUND - o.h, w: o.w - pad * 2, h: o.h };
-      if (hit(player, box)) { gameOver(); return; }
+    // Spawn obstacles as the world scrolls
+    sinceSpawn += dy;
+    while (sinceSpawn >= nextGap) {
+      sinceSpawn -= nextGap;
+      spawnObstacle();
     }
-    obstacles = obstacles.filter((o) => o.x + o.w > -10);
+
+    const pBox = { x: player.x, y: player.y, w: PW, h: PH };
+
+    // Move & check spikes
+    for (const o of obstacles) {
+      o.y += dy;
+      const pad = 6;
+      const box = o.right
+        ? { x: W - WALL - SPIKE_DEPTH, y: o.y + pad, w: SPIKE_DEPTH, h: o.len - pad * 2 }
+        : { x: WALL, y: o.y + pad, w: SPIKE_DEPTH, h: o.len - pad * 2 };
+      if (hit(pBox, box)) { gameOver(); return; }
+    }
+    obstacles = obstacles.filter((o) => o.y < H + 20);
 
     // Orbs
     for (const orb of orbs) {
-      orb.x -= dx;
+      orb.y += dy;
       orb.pulse += dt * 6;
       if (!orb.got) {
         const cx = player.x + PW / 2, cy = player.y + PH / 2;
-        const d = Math.hypot(cx - orb.x, cy - orb.y);
-        if (d < orb.r + PW / 2) {
+        if (Math.hypot(cx - orb.x, cy - orb.y) < orb.r + PW / 2) {
           orb.got = true;
           orbScore += 5;
           burst(orb.x, orb.y, "#ffd23f", 16, 200);
@@ -316,7 +311,7 @@
         }
       }
     }
-    orbs = orbs.filter((o) => !o.got && o.x + o.r > -10);
+    orbs = orbs.filter((o) => !o.got && o.y < H + 20);
 
     // Particles
     for (const p of particles) {
@@ -328,10 +323,10 @@
     }
     particles = particles.filter((p) => p.life > 0);
 
-    // Stars parallax
+    // Stars parallax (scroll downward)
     for (const s of stars) {
-      s.x -= dx * s.z * 0.5;
-      if (s.x < 0) { s.x = W; s.y = GROUND + Math.random() * (H - GROUND * 2); }
+      s.y += dy * s.z * 0.5;
+      if (s.y > H) { s.y = 0; s.x = WALL + Math.random() * (W - WALL * 2); }
     }
 
     if (shake > 0) shake -= dt * 40;
@@ -341,11 +336,8 @@
   function draw() {
     ctx.clearRect(0, 0, W, H);
 
-    // camera shake
     ctx.save();
-    if (shake > 0) {
-      ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
-    }
+    if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
 
     // Stars
     for (const s of stars) {
@@ -357,9 +349,9 @@
     }
     ctx.globalAlpha = 1;
 
-    // Floor & ceiling neon bands
-    drawBand(H - GROUND, H, "#00f0ff");
-    drawBand(0, GROUND, "#ff2e97");
+    // Left & right neon walls
+    drawWall(0, WALL, "#00f0ff");                 // left  = cyan
+    drawWall(W - WALL, W, "#ff2e97");             // right = pink
 
     // Orbs
     for (const orb of orbs) {
@@ -378,22 +370,23 @@
       ctx.restore();
     }
 
-    // Obstacles (spikes)
+    // Spikes (triangles jutting inward from a wall)
     for (const o of obstacles) {
       ctx.save();
-      ctx.shadowColor = o.ceiling ? "#ff2e97" : "#00f0ff";
+      ctx.shadowColor = o.right ? "#ff2e97" : "#00f0ff";
       ctx.shadowBlur = 14;
-      ctx.fillStyle = o.ceiling ? "#ff2e97" : "#00f0ff";
+      ctx.fillStyle = o.right ? "#ff2e97" : "#00f0ff";
       ctx.beginPath();
-      if (o.ceiling) {
-        ctx.moveTo(o.x, GROUND);
-        ctx.lineTo(o.x + o.w, GROUND);
-        ctx.lineTo(o.x + o.w / 2, GROUND + o.h);
+      if (o.right) {
+        const base = W - WALL;
+        ctx.moveTo(base, o.y);
+        ctx.lineTo(base, o.y + o.len);
+        ctx.lineTo(base - SPIKE_DEPTH, o.y + o.len / 2);
       } else {
-        const base = H - GROUND;
-        ctx.moveTo(o.x, base);
-        ctx.lineTo(o.x + o.w, base);
-        ctx.lineTo(o.x + o.w / 2, base - o.h);
+        const base = WALL;
+        ctx.moveTo(base, o.y);
+        ctx.lineTo(base, o.y + o.len);
+        ctx.lineTo(base + SPIKE_DEPTH, o.y + o.len / 2);
       }
       ctx.closePath();
       ctx.fill();
@@ -402,11 +395,11 @@
 
     // Player trail
     for (let i = player.trail.length - 1; i >= 0; i--) {
-      const t = player.trail[i];
+      const tp = player.trail[i];
       ctx.globalAlpha = (1 - i / player.trail.length) * 0.4;
       ctx.fillStyle = "#00f0ff";
       const s = PW * (1 - i / player.trail.length) * 0.5;
-      ctx.fillRect(t.x - s / 2, t.y - s / 2, s, s);
+      ctx.fillRect(tp.x - s / 2, tp.y - s / 2, s, s);
     }
     ctx.globalAlpha = 1;
 
@@ -421,12 +414,12 @@
     ctx.fillStyle = grad;
     roundRect(ctx, -PW / 2, -PH / 2, PW, PH, 8);
     ctx.fill();
-    // eyes for character feel
+    // eyes look toward the centre (the way you're about to fly)
     ctx.shadowBlur = 0;
     ctx.fillStyle = "#0a0a16";
-    const eo = player.gDir === 1 ? -3 : 3;
-    ctx.fillRect(-8, eo, 5, 6);
-    ctx.fillRect(4, eo, 5, 6);
+    const ex = player.gDir === -1 ? 2 : -7;   // toward centre
+    ctx.fillRect(ex, -7, 5, 6);
+    ctx.fillRect(ex, 2, 5, 6);
     ctx.restore();
 
     // Particles
@@ -442,22 +435,23 @@
     ctx.restore();
   }
 
-  function drawBand(y0, y1, color) {
-    const h = y1 - y0;
-    const g = ctx.createLinearGradient(0, y0, 0, y1);
-    g.addColorStop(0, color === "#00f0ff" ? "rgba(0,240,255,0.35)" : "rgba(255,46,151,0.35)");
-    g.addColorStop(1, "rgba(10,10,22,0.05)");
+  function drawWall(x0, x1, color) {
+    const w = x1 - x0;
+    const g = ctx.createLinearGradient(x0, 0, x1, 0);
+    const soft = color === "#00f0ff" ? "rgba(0,240,255,0.35)" : "rgba(255,46,151,0.35)";
+    if (color === "#00f0ff") { g.addColorStop(0, soft); g.addColorStop(1, "rgba(10,10,22,0.05)"); }
+    else { g.addColorStop(0, "rgba(10,10,22,0.05)"); g.addColorStop(1, soft); }
     ctx.fillStyle = g;
-    ctx.fillRect(0, y0, W, h);
-    // bright edge line
+    ctx.fillRect(x0, 0, w, H);
+    // bright inner edge
     ctx.strokeStyle = color;
     ctx.lineWidth = 3;
     ctx.shadowColor = color;
     ctx.shadowBlur = 16;
+    const edge = color === "#00f0ff" ? x1 : x0;
     ctx.beginPath();
-    const edge = color === "#00f0ff" ? y0 : y1;
-    ctx.moveTo(0, edge);
-    ctx.lineTo(W, edge);
+    ctx.moveTo(edge, 0);
+    ctx.lineTo(edge, H);
     ctx.stroke();
     ctx.shadowBlur = 0;
   }
@@ -474,14 +468,10 @@
 
   // ---------- Main loop ----------
   function loop(now) {
-    if (state !== STATE.PLAY) {
-      // Still render one last frame for pause overlays etc.
-      draw();
-      return;
-    }
+    if (state !== STATE.PLAY) { draw(); return; }
     let dt = (now - lastTime) / 1000;
     lastTime = now;
-    if (dt > 0.05) dt = 0.05; // clamp big frame gaps (tab switch)
+    if (dt > 0.05) dt = 0.05; // clamp big gaps (tab switch)
 
     update(dt);
     if (state === STATE.PLAY) draw();
@@ -491,7 +481,6 @@
   // ---------- Boot ----------
   resize();
   reset();
-  // Idle animation on the start screen
   (function idle() {
     if (state === STATE.START) {
       draw();
