@@ -1,73 +1,69 @@
-# 🌌 Gravity Flip Runner
+# 🏆 Quiz Champion — KBC Style Game
 
-A fast, neon **endless runner** built with pure **HTML5 Canvas + JavaScript** — no libraries, no build step. Flip gravity to dodge the spikes, grab glowing orbs for bonus points, and chase your best score.
+A **Kaun Banega Crorepati (KBC)** style quiz game built with pure **HTML5 + CSS + JavaScript** — no libraries, no build step. Pick a category, answer 15 questions, use your lifelines, and climb the money ladder all the way to **₹1 Crore**!
 
-**▶️ Play it live:** https://laxmi222010.github.io/gravity-flip-runner/
-
-![gameplay](https://img.shields.io/badge/HTML5-Canvas-00f0ff) ![vanilla-js](https://img.shields.io/badge/JavaScript-Vanilla-ffd23f)
+**▶️ Play it live:** _(add your GitHub Pages link here after deploying)_
 
 ---
 
 ## 🎮 How to play
 
-| Action | Key / Input |
-| --- | --- |
-| Flip gravity | `Space` / `↑` / `W` / **Click / Tap** |
-| Pause / Resume | `P` or `Esc` |
-| Mute / Unmute | `M` |
+1. **Pick a category** on the start screen — the game asks *"Aap kis subject me khelna chahoge?"*
+2. Answer each multiple-choice question (**A / B / C / D**) before the **30-second** timer runs out.
+3. Every correct answer moves you **up the money ladder**.
+4. A wrong answer ends the game — but you keep the money from the last **safe checkpoint**.
+5. You can **Quit** any time and walk away with your current winnings.
 
-- You are the glowing cube. Gravity pulls you to the floor **or** the ceiling.
-- **Spikes** appear on the floor (cyan) and ceiling (pink). Flip to the safe side to avoid them.
-- **Gold orbs** give +5 bonus points — grab them if you can reach them safely.
-- The game speeds up the longer you survive. Your **best score is saved** in your browser.
+## 🧠 Categories
+- 🤖 **Artificial Intelligence** — robots, machine learning & the future
+- 🌍 **General Knowledge** — a bit of everything
+- 🔬 **Science & Technology**
+- 🏏 **Sports**
+- 💻 **Computers & Programming**
+- 🎬 **Bollywood & Movies**
 
-## ✨ Features
+> Each category has 15 questions. Options are **shuffled every game**, so it stays fresh.
 
-- Smooth gravity-flip physics with a motion trail
-- Particle effects on flip, pickup, and crash
-- Neon parallax starfield background
-- Procedurally spawned obstacles + collectibles that scale in difficulty
-- Sound effects generated in-code with the Web Audio API (no audio files)
-- Fully responsive — works on desktop and mobile (touch)
-- Persistent high score via `localStorage`
+## 🆘 Lifelines (each usable once)
+- **50:50** — removes two wrong options
+- **📊 Audience Poll** — the audience votes (usually leans correct)
+- **📞 Phone a Friend** — a friend suggests an answer (right ~70% of the time!)
+
+## 💰 Money ladder & safe checkpoints
+₹1,000 → ₹2,000 → … → **₹10,000 (safe)** → … → **₹3,20,000 (safe)** → … → **₹1,00,00,000**
+If you lose after a safe checkpoint, you still take that amount home.
+
+## ➕ Add your own questions / category
+Open `questions.js` and add to the `CATEGORIES` object:
+```js
+mytopic: {
+  name: "My Topic", icon: "⭐", blurb: "Short description",
+  questions: [
+    { q: "Your question?", o: ["A", "B", "C", "D"], a: 2 }, // a = index of correct option
+    // …15 questions
+  ],
+}
+```
+The new category card appears on the start screen automatically.
 
 ## 🗂️ Project structure
-
 ```
 .
-├── index.html   # markup: canvas + menu / game-over / pause screens
-├── style.css    # neon theme, overlays, HUD
-└── game.js      # game engine: loop, physics, spawning, rendering
+├── index.html     # screens: category, game, result
+├── style.css      # KBC-style neon/gold theme (responsive)
+├── questions.js   # the question bank (edit this to add questions)
+└── game.js        # game engine: ladder, lifelines, timer, scoring
 ```
 
 ## 🚀 Run locally
-
-Just open `index.html` in a browser. That's it.
-
-Or, to run through a local server (recommended, avoids some browser file restrictions):
-
+Just open `index.html` in a browser, or run a local server:
 ```bash
-# Python 3
-python3 -m http.server 8123
-# then open http://localhost:8123
+python3 -m http.server 8124
+# then open http://localhost:8124
 ```
 
-## 🌐 Deploy on GitHub Pages (free)
-
-1. Push this project to a GitHub repository.
-2. Go to the repo's **Settings → Pages**.
-3. Under **Build and deployment → Source**, choose **Deploy from a branch**.
-4. Select branch **`main`** and folder **`/ (root)`**, then **Save**.
-5. Wait ~1 minute — your game goes live at:
-   `https://<your-username>.github.io/<repo-name>/`
-
 ## 🛠️ Built with
-
-- HTML5 Canvas API
-- Vanilla JavaScript (ES6)
-- CSS3
-- Web Audio API
+HTML5 · CSS3 · Vanilla JavaScript · Web Audio API (sound effects)
 
 ---
-
-_Made as a college project. Feel free to fork and tweak the speed, colors, or add new obstacle types!_
+_Made as a college project — fully offline, mobile-friendly, and easy to extend._

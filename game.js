@@ -1,501 +1,332 @@
-/* =========================================================
-   GRAVITY FLIP RUNNER
-   A neon endless runner. Flip gravity to dodge the spikes.
-   Pure HTML5 Canvas + JavaScript — no libraries.
-   ========================================================= */
-
+/* ============================================================
+   QUIZ CHAMPION — KBC-style game logic
+   ============================================================ */
 (() => {
   "use strict";
 
-  // ---------- Canvas setup ----------
-  const canvas = document.getElementById("game");
-  const ctx = canvas.getContext("2d");
-
-  let W = 0, H = 0, DPR = 1;
-
-  function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvas.getBoundingClientRect();
-    W = rect.width;
-    H = rect.height;
-    canvas.width = Math.round(W * DPR);
-    canvas.height = Math.round(H * DPR);
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-
-    // Keep the flip feel consistent no matter how tall the screen is
-    GRAVITY = Math.max(2000, H * 5.2);
-
-    // When not mid-run (menu / game-over), keep the player parked on its
-    // surface and refresh the starfield for the new dimensions.
-    if (player && state !== STATE.PLAY) {
-      player.x = W * 0.22;
-      player.y = player.gDir === 1 ? H - GROUND - PH : GROUND;
-      makeStars();
-    }
-  }
-  window.addEventListener("resize", resize);
+  // Money ladder (index 0 = Q1). Safe checkpoints at Q5 and Q10.
+  const LADDER = [
+    { label: "1,000" }, { label: "2,000" }, { label: "3,000" }, { label: "5,000" },
+    { label: "10,000", safe: true }, { label: "20,000" }, { label: "40,000" },
+    { label: "80,000" }, { label: "1,60,000" }, { label: "3,20,000", safe: true },
+    { label: "6,40,000" }, { label: "12,50,000" }, { label: "25,00,000" },
+    { label: "50,00,000" }, { label: "1,00,00,000" },
+  ];
+  const QTIME = 30; // seconds per question
 
   // ---------- DOM ----------
-  const scoreEl = document.getElementById("score");
-  const bestEl = document.getElementById("best");
-  const finalScoreEl = document.getElementById("final-score");
-  const finalBestEl = document.getElementById("final-best");
-  const newBestEl = document.getElementById("new-best");
+  const $ = (id) => document.getElementById(id);
+  const homeScreen = $("home"), gameScreen = $("game"), resultScreen = $("result");
+  const catGrid = $("category-grid");
+  const ladderEl = $("ladder");
+  const optionEls = Array.from(document.querySelectorAll(".option"));
+  const qText = $("question-text"), qIndex = $("q-index"), qAmount = $("q-amount");
+  const timerEl = $("timer");
+  const catIcon = $("cat-icon"), catName = $("cat-name");
+  const ll5050 = $("ll-5050"), llPoll = $("ll-poll"), llPhone = $("ll-phone");
 
-  const startScreen = document.getElementById("start-screen");
-  const overScreen = document.getElementById("over-screen");
-  const pauseScreen = document.getElementById("pause-screen");
+  // ---------- State ----------
+  let qs = [];            // the 15 questions for this game (with shuffled options)
+  let level = 0;          // current question index 0..14
+  let correctIdx = 0;     // correct option index of current question
+  let hidden = [];        // options hidden by 50:50
+  let locked = false;
+  let usedLL = { fifty: false, poll: false, phone: false };
+  let timeLeft = QTIME, timerId = null, paused = false;
 
-  document.getElementById("start-btn").addEventListener("click", startGame);
-  document.getElementById("retry-btn").addEventListener("click", startGame);
-  document.getElementById("resume-btn").addEventListener("click", togglePause);
+  // ---------- Build category cards ----------
+  Object.keys(CATEGORIES).forEach((key) => {
+    const c = CATEGORIES[key];
+    const card = document.createElement("button");
+    card.className = "cat-card";
+    card.innerHTML = `<span class="ic">${c.icon}</span><span class="nm">${c.name}</span><span class="bl">${c.blurb}</span>`;
+    card.addEventListener("click", () => startGame(key));
+    catGrid.appendChild(card);
+  });
 
-  // ---------- Game constants ----------
-  const GROUND = 46;          // thickness of floor / ceiling band
-  const PW = 34, PH = 34;     // player size
-  let GRAVITY = 2600;         // px / s^2 — recalculated per screen height in resize()
-  const START_SPEED = 330;    // px / s
-  const MAX_SPEED = 680;
-  const ACCEL = 6;            // speed gained per second
+  // ---------- Build ladder ----------
+  LADDER.forEach((rung, i) => {
+    const li = document.createElement("li");
+    if (rung.safe) li.classList.add("safe");
+    li.dataset.i = i;
+    li.innerHTML = `<span class="lvl">${i + 1}</span><span class="amt">₹${rung.label}</span>`;
+    ladderEl.appendChild(li);
+  });
 
-  const STATE = { START: 0, PLAY: 1, PAUSE: 2, OVER: 3 };
-
-  // ---------- Best score (persisted) ----------
-  let best = Number(localStorage.getItem("gfr_best") || 0);
-  bestEl.textContent = best;
-
-  // ---------- Game state ----------
-  let state = STATE.START;
-  let player, obstacles, orbs, particles, stars;
-  let speed, distance, score, spawnX, shake, lastTime, orbScore;
-
-  function reset() {
-    player = {
-      x: W * 0.22,
-      y: H - GROUND - PH,
-      w: PW,
-      h: PH,
-      vy: 0,
-      gDir: 1,          // 1 = gravity down, -1 = gravity up
-      grounded: true,
-      trail: [],
-      rot: 0,
-    };
-    obstacles = [];
-    orbs = [];
-    particles = [];
-    speed = START_SPEED;
-    distance = 0;
-    score = 0;
-    orbScore = 0;
-    spawnX = W + 500;   // runway before the first spike
-    shake = 0;
-    makeStars();
-  }
-
-  // ---------- Starfield background ----------
-  function makeStars() {
-    stars = [];
-    const n = 60;
-    for (let i = 0; i < n; i++) {
-      stars.push({
-        x: Math.random() * W,
-        y: GROUND + Math.random() * (H - GROUND * 2),
-        r: Math.random() * 1.8 + 0.4,
-        z: Math.random() * 0.7 + 0.3, // parallax depth
-      });
+  // ---------- Helpers ----------
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
     }
+    return a;
   }
 
-  // ---------- Obstacle spawning ----------
-  function spawnObstacle() {
-    // Difficulty scales with speed
-    const t = (speed - START_SPEED) / (MAX_SPEED - START_SPEED); // 0..1
-    const onCeiling = Math.random() < 0.5;
-    const spikeCount = Math.random() < 0.35 + t * 0.3 ? 2 : 1;
-    const spikeW = 34;
-
-    for (let i = 0; i < spikeCount; i++) {
-      obstacles.push({
-        x: spawnX + i * spikeW,
-        w: spikeW,
-        h: 40 + Math.random() * 14,
-        ceiling: onCeiling,
-        passed: false,
-      });
-    }
-
-    // Sometimes drop a collectible orb on the opposite (safe) side
-    if (Math.random() < 0.6) {
-      const oy = onCeiling
-        ? H - GROUND - 60 - Math.random() * 40
-        : GROUND + 40 + Math.random() * 40;
-      orbs.push({ x: spawnX + spikeW * spikeCount + 60, y: oy, r: 11, got: false, pulse: Math.random() * 6 });
-    }
-
-    // Gap before next spawn — shrinks as speed rises but stays fair
-    const gap = 260 + Math.random() * 160 - t * 60;
-    spawnX += spikeW * spikeCount + gap;
+  // Guaranteed (safe-haven) amount label if you fail at index `i`
+  function guaranteedLabel(correctCount) {
+    if (correctCount >= 10) return "3,20,000";
+    if (correctCount >= 5) return "10,000";
+    return "0";
   }
 
-  // ---------- Particles ----------
-  function burst(x, y, color, count, spread) {
-    for (let i = 0; i < count; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const sp = Math.random() * spread;
-      particles.push({
-        x, y,
-        vx: Math.cos(a) * sp,
-        vy: Math.sin(a) * sp,
-        life: 1,
-        color,
-        size: Math.random() * 3 + 1.5,
-      });
-    }
-  }
-
-  // ---------- Input ----------
-  function flip() {
-    if (state !== STATE.PLAY) return;
-    player.gDir *= -1;
-    player.grounded = false;
-    player.vy = player.gDir * 120; // little kick off the surface
-    burst(player.x + PW / 2, player.y + PH / 2, "#00f0ff", 10, 160);
-    sfx("flip");
-  }
-
-  function onKey(e) {
-    if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
-      e.preventDefault();
-      if (state === STATE.START) startGame();
-      else if (state === STATE.OVER) startGame();
-      else flip();
-    } else if (e.code === "KeyP" || e.code === "Escape") {
-      togglePause();
-    } else if (e.code === "KeyM") {
-      muted = !muted;
-    }
-  }
-  window.addEventListener("keydown", onKey);
-
-  function onPointer(e) {
-    // Ignore clicks that land on UI buttons
-    if (e.target.closest(".btn")) return;
-    if (state === STATE.PLAY) {
-      e.preventDefault();
-      flip();
-    }
-  }
-  canvas.addEventListener("pointerdown", onPointer);
-
-  // ---------- Sound (Web Audio, no files) ----------
-  let audioCtx = null;
-  let muted = false;
-  function sfx(type) {
-    if (muted) return;
-    try {
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.connect(g); g.connect(audioCtx.destination);
-      const now = audioCtx.currentTime;
-      if (type === "flip") { o.type = "square"; o.frequency.setValueAtTime(520, now); o.frequency.exponentialRampToValueAtTime(760, now + 0.08); g.gain.setValueAtTime(0.05, now); }
-      else if (type === "score") { o.type = "triangle"; o.frequency.setValueAtTime(880, now); o.frequency.exponentialRampToValueAtTime(1320, now + 0.1); g.gain.setValueAtTime(0.06, now); }
-      else if (type === "die") { o.type = "sawtooth"; o.frequency.setValueAtTime(320, now); o.frequency.exponentialRampToValueAtTime(70, now + 0.4); g.gain.setValueAtTime(0.08, now); }
-      g.gain.exponentialRampToValueAtTime(0.0001, now + (type === "die" ? 0.4 : 0.12));
-      o.start(now);
-      o.stop(now + (type === "die" ? 0.42 : 0.14));
-    } catch (_) { /* audio not available — ignore */ }
+  function show(screen) {
+    [homeScreen, gameScreen, resultScreen].forEach((s) => s.classList.add("hidden"));
+    screen.classList.remove("hidden");
   }
 
   // ---------- Flow ----------
-  function startGame() {
-    resize();
-    reset();
-    state = STATE.PLAY;
-    startScreen.classList.add("hidden");
-    overScreen.classList.add("hidden");
-    pauseScreen.classList.add("hidden");
-    lastTime = performance.now();
-    requestAnimationFrame(loop);
+  function startGame(key) {
+    const cat = CATEGORIES[key];
+    catIcon.textContent = cat.icon;
+    catName.textContent = cat.name;
+
+    // Take 15 questions, shuffle each question's options
+    qs = cat.questions.slice(0, 15).map((item) => {
+      const opts = item.o.map((text, idx) => ({ text, correct: idx === item.a }));
+      const shuffled = shuffle(opts);
+      return { q: item.q, opts: shuffled, correct: shuffled.findIndex((o) => o.correct) };
+    });
+
+    level = 0;
+    usedLL = { fifty: false, poll: false, phone: false };
+    show(gameScreen);
+    loadQuestion();
   }
 
-  function togglePause() {
-    if (state === STATE.PLAY) {
-      state = STATE.PAUSE;
-      pauseScreen.classList.remove("hidden");
-    } else if (state === STATE.PAUSE) {
-      state = STATE.PLAY;
-      pauseScreen.classList.add("hidden");
-      lastTime = performance.now();
-      requestAnimationFrame(loop);
-    }
+  function loadQuestion() {
+    const item = qs[level];
+    correctIdx = item.correct;
+    hidden = [];
+    locked = false;
+
+    qIndex.textContent = level + 1;
+    qAmount.textContent = "₹" + LADDER[level].label;
+    qText.textContent = item.q;
+
+    optionEls.forEach((el, i) => {
+      el.className = "option";
+      el.disabled = false;
+      el.querySelector(".opt-text").textContent = item.opts[i].text;
+    });
+
+    // Lifeline buttons reflect usage
+    ll5050.classList.toggle("used", usedLL.fifty);
+    llPoll.classList.toggle("used", usedLL.poll);
+    llPhone.classList.toggle("used", usedLL.phone);
+    ll5050.disabled = usedLL.fifty;
+    llPoll.disabled = usedLL.poll;
+    llPhone.disabled = usedLL.phone;
+
+    updateLadder();
+    startTimer();
   }
 
-  function gameOver() {
-    state = STATE.OVER;
-    shake = 16;
-    sfx("die");
-    burst(player.x + PW / 2, player.y + PH / 2, "#ff2e97", 40, 340);
-    const newRecord = score > best;
-    if (newRecord) {
-      best = score;
-      localStorage.setItem("gfr_best", String(best));
-      bestEl.textContent = best;
-    }
-    finalScoreEl.textContent = score;
-    finalBestEl.textContent = best;
-    newBestEl.classList.toggle("hidden", !newRecord);
-    // Slight delay so the death particles are visible
-    setTimeout(() => overScreen.classList.remove("hidden"), 350);
+  function updateLadder() {
+    Array.from(ladderEl.children).forEach((li) => {
+      const i = Number(li.dataset.i);
+      li.classList.toggle("current", i === level);
+      li.classList.toggle("done", i < level);
+    });
   }
 
-  // ---------- Collision helpers ----------
-  function hit(a, b) {
-    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  // ---------- Timer ----------
+  function startTimer() {
+    clearInterval(timerId);
+    timeLeft = QTIME; paused = false;
+    renderTimer();
+    timerId = setInterval(() => {
+      if (paused) return;
+      timeLeft--;
+      renderTimer();
+      if (timeLeft <= 0) {
+        clearInterval(timerId);
+        timeOut();
+      }
+    }, 1000);
+  }
+  function renderTimer() {
+    timerEl.textContent = timeLeft;
+    timerEl.classList.toggle("warn", timeLeft <= 10);
   }
 
-  // ---------- Update ----------
-  function update(dt) {
-    // Speed ramps up
-    speed = Math.min(MAX_SPEED, speed + ACCEL * dt);
-    const dx = speed * dt;
-    distance += dx;
+  function timeOut() {
+    locked = true;
+    optionEls.forEach((el) => (el.disabled = true));
+    optionEls[correctIdx].classList.add("correct");
+    setTimeout(() => endGame(false), 1600);
+  }
 
-    // Score from distance
-    const newScore = Math.floor(distance / 12);
-    score = newScore + orbScore;
-    scoreEl.textContent = score;
+  // ---------- Answering ----------
+  optionEls.forEach((el) => {
+    el.addEventListener("click", () => {
+      if (locked || el.classList.contains("hide")) return;
+      const i = Number(el.dataset.i);
+      lockAnswer(i);
+    });
+  });
 
-    // Player physics
-    player.vy += GRAVITY * player.gDir * dt;
-    player.y += player.vy * dt;
+  function lockAnswer(i) {
+    locked = true;
+    paused = true;
+    optionEls.forEach((el) => (el.disabled = true));
+    setLifelinesEnabled(false);
+    optionEls[i].classList.add("locked");
 
-    const floorTop = H - GROUND - PH;
-    const ceilBottom = GROUND;
-    if (player.gDir === 1 && player.y >= floorTop) {
-      player.y = floorTop; player.vy = 0; player.grounded = true;
-    } else if (player.gDir === -1 && player.y <= ceilBottom) {
-      player.y = ceilBottom; player.vy = 0; player.grounded = true;
-    }
-    player.rot += dx * 0.02;
+    setTimeout(() => {
+      optionEls[correctIdx].classList.add("correct");
+      const right = i === correctIdx;
+      if (!right) optionEls[i].classList.remove("locked"), optionEls[i].classList.add("wrong");
+      sfx(right ? "correct" : "wrong");
 
-    // Trail
-    player.trail.unshift({ x: player.x + PW / 2, y: player.y + PH / 2 });
-    if (player.trail.length > 12) player.trail.pop();
-
-    // Spawn obstacles — spawnX scrolls left with the world; when the next
-    // spawn point reaches the spawn zone, drop an obstacle and push it forward.
-    spawnX -= dx;
-    while (spawnX < W + 200) spawnObstacle();
-
-    // Move & check obstacles
-    for (const o of obstacles) {
-      o.x -= dx;
-      // Build a slightly forgiving hitbox for the spike
-      const pad = 6;
-      const box = o.ceiling
-        ? { x: o.x + pad, y: GROUND, w: o.w - pad * 2, h: o.h }
-        : { x: o.x + pad, y: H - GROUND - o.h, w: o.w - pad * 2, h: o.h };
-      if (hit(player, box)) { gameOver(); return; }
-    }
-    obstacles = obstacles.filter((o) => o.x + o.w > -10);
-
-    // Orbs
-    for (const orb of orbs) {
-      orb.x -= dx;
-      orb.pulse += dt * 6;
-      if (!orb.got) {
-        const cx = player.x + PW / 2, cy = player.y + PH / 2;
-        const d = Math.hypot(cx - orb.x, cy - orb.y);
-        if (d < orb.r + PW / 2) {
-          orb.got = true;
-          orbScore += 5;
-          burst(orb.x, orb.y, "#ffd23f", 16, 200);
-          sfx("score");
+      setTimeout(() => {
+        if (right) {
+          if (level === 14) { endGame(true); }
+          else { level++; loadQuestion(); }
+        } else {
+          endGame(false);
         }
-      }
-    }
-    orbs = orbs.filter((o) => !o.got && o.x + o.r > -10);
-
-    // Particles
-    for (const p of particles) {
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.vx *= 0.92;
-      p.vy *= 0.92;
-      p.life -= dt * 1.8;
-    }
-    particles = particles.filter((p) => p.life > 0);
-
-    // Stars parallax
-    for (const s of stars) {
-      s.x -= dx * s.z * 0.5;
-      if (s.x < 0) { s.x = W; s.y = GROUND + Math.random() * (H - GROUND * 2); }
-    }
-
-    if (shake > 0) shake -= dt * 40;
+      }, 1500);
+    }, 1200);
   }
 
-  // ---------- Render ----------
-  function draw() {
-    ctx.clearRect(0, 0, W, H);
-
-    // camera shake
-    ctx.save();
-    if (shake > 0) {
-      ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+  // ---------- End ----------
+  function endGame(won) {
+    clearInterval(timerId);
+    let amount, title, detail;
+    if (won) {
+      amount = "1,00,00,000";
+      title = "🏆 JACKPOT!";
+      detail = "You answered all 15 questions correctly. You are a Quiz Champion!";
+    } else {
+      amount = guaranteedLabel(level); // level = number answered correctly before failing
+      title = "Game Over";
+      detail = `You reached question ${level + 1}. Safe-checkpoint winnings secured.`;
     }
-
-    // Stars
-    for (const s of stars) {
-      ctx.globalAlpha = 0.3 + s.z * 0.5;
-      ctx.fillStyle = "#5ff8ff";
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-
-    // Floor & ceiling neon bands
-    drawBand(H - GROUND, H, "#00f0ff");
-    drawBand(0, GROUND, "#ff2e97");
-
-    // Orbs
-    for (const orb of orbs) {
-      const r = orb.r + Math.sin(orb.pulse) * 2;
-      ctx.save();
-      ctx.shadowColor = "#ffd23f";
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = "#ffd23f";
-      ctx.beginPath();
-      ctx.arc(orb.x, orb.y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "rgba(255,255,255,0.85)";
-      ctx.beginPath();
-      ctx.arc(orb.x - r * 0.3, orb.y - r * 0.3, r * 0.35, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // Obstacles (spikes)
-    for (const o of obstacles) {
-      ctx.save();
-      ctx.shadowColor = o.ceiling ? "#ff2e97" : "#00f0ff";
-      ctx.shadowBlur = 14;
-      ctx.fillStyle = o.ceiling ? "#ff2e97" : "#00f0ff";
-      ctx.beginPath();
-      if (o.ceiling) {
-        ctx.moveTo(o.x, GROUND);
-        ctx.lineTo(o.x + o.w, GROUND);
-        ctx.lineTo(o.x + o.w / 2, GROUND + o.h);
-      } else {
-        const base = H - GROUND;
-        ctx.moveTo(o.x, base);
-        ctx.lineTo(o.x + o.w, base);
-        ctx.lineTo(o.x + o.w / 2, base - o.h);
-      }
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // Player trail
-    for (let i = player.trail.length - 1; i >= 0; i--) {
-      const t = player.trail[i];
-      ctx.globalAlpha = (1 - i / player.trail.length) * 0.4;
-      ctx.fillStyle = "#00f0ff";
-      const s = PW * (1 - i / player.trail.length) * 0.5;
-      ctx.fillRect(t.x - s / 2, t.y - s / 2, s, s);
-    }
-    ctx.globalAlpha = 1;
-
-    // Player
-    ctx.save();
-    ctx.translate(player.x + PW / 2, player.y + PH / 2);
-    ctx.shadowColor = "#00f0ff";
-    ctx.shadowBlur = 20;
-    const grad = ctx.createLinearGradient(-PW / 2, -PH / 2, PW / 2, PH / 2);
-    grad.addColorStop(0, "#8ffcff");
-    grad.addColorStop(1, "#00a8ff");
-    ctx.fillStyle = grad;
-    roundRect(ctx, -PW / 2, -PH / 2, PW, PH, 8);
-    ctx.fill();
-    // eyes for character feel
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = "#0a0a16";
-    const eo = player.gDir === 1 ? -3 : 3;
-    ctx.fillRect(-8, eo, 5, 6);
-    ctx.fillRect(4, eo, 5, 6);
-    ctx.restore();
-
-    // Particles
-    for (const p of particles) {
-      ctx.globalAlpha = Math.max(0, p.life);
-      ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-
-    ctx.restore();
+    $("result-title").textContent = title;
+    $("result-sub").textContent = won ? "You won the grand prize" : "You walked away with";
+    $("result-amount").textContent = "₹" + amount;
+    $("result-detail").textContent = detail;
+    sfx(won ? "win" : "lose");
+    show(resultScreen);
   }
 
-  function drawBand(y0, y1, color) {
-    const h = y1 - y0;
-    const g = ctx.createLinearGradient(0, y0, 0, y1);
-    g.addColorStop(0, color === "#00f0ff" ? "rgba(0,240,255,0.35)" : "rgba(255,46,151,0.35)");
-    g.addColorStop(1, "rgba(10,10,22,0.05)");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, y0, W, h);
-    // bright edge line
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 16;
-    ctx.beginPath();
-    const edge = color === "#00f0ff" ? y0 : y1;
-    ctx.moveTo(0, edge);
-    ctx.lineTo(W, edge);
-    ctx.stroke();
-    ctx.shadowBlur = 0;
+  function quit() {
+    if (locked) return;
+    clearInterval(timerId);
+    const label = level === 0 ? "0" : LADDER[level - 1].label;
+    $("result-title").textContent = "You Quit 🚪";
+    $("result-sub").textContent = "You took home";
+    $("result-amount").textContent = "₹" + label;
+    $("result-detail").textContent = `Smart move — you kept your winnings after ${level} correct answer${level === 1 ? "" : "s"}.`;
+    show(resultScreen);
   }
 
-  function roundRect(c, x, y, w, h, r) {
-    c.beginPath();
-    c.moveTo(x + r, y);
-    c.arcTo(x + w, y, x + w, y + h, r);
-    c.arcTo(x + w, y + h, x, y + h, r);
-    c.arcTo(x, y + h, x, y, r);
-    c.arcTo(x, y, x + w, y, r);
-    c.closePath();
+  // ---------- Lifelines ----------
+  function setLifelinesEnabled(on) {
+    [["fifty", ll5050], ["poll", llPoll], ["phone", llPhone]].forEach(([k, btn]) => {
+      btn.disabled = usedLL[k] || !on;
+    });
   }
 
-  // ---------- Main loop ----------
-  function loop(now) {
-    if (state !== STATE.PLAY) {
-      // Still render one last frame for pause overlays etc.
-      draw();
-      return;
+  ll5050.addEventListener("click", () => {
+    if (usedLL.fifty || locked) return;
+    usedLL.fifty = true; ll5050.classList.add("used"); ll5050.disabled = true;
+    // hide two wrong, still-visible options
+    const wrong = optionEls.map((_, i) => i).filter((i) => i !== correctIdx && !optionEls[i].classList.contains("hide"));
+    shuffle(wrong).slice(0, 2).forEach((i) => { optionEls[i].classList.add("hide"); hidden.push(i); });
+    sfx("click");
+  });
+
+  llPoll.addEventListener("click", () => {
+    if (usedLL.poll || locked) return;
+    usedLL.poll = true; llPoll.classList.add("used"); llPoll.disabled = true;
+
+    const visible = optionEls.map((el, i) => i).filter((i) => !optionEls[i].classList.contains("hide"));
+    // correct gets a strong share, rest random
+    const pcts = {};
+    let correctShare = 45 + Math.floor(Math.random() * 25); // 45-69%
+    if (visible.length === 2) correctShare = 60 + Math.floor(Math.random() * 20);
+    pcts[correctIdx] = correctShare;
+    let remaining = 100 - correctShare;
+    const others = visible.filter((i) => i !== correctIdx);
+    others.forEach((idx, k) => {
+      if (k === others.length - 1) pcts[idx] = remaining;
+      else { const v = Math.floor(Math.random() * (remaining - (others.length - 1 - k))); pcts[idx] = v; remaining -= v; }
+    });
+
+    const letters = ["A", "B", "C", "D"];
+    const maxPct = Math.max(...visible.map((i) => pcts[i]), 1);
+    const bars = $("poll-bars");
+    bars.innerHTML = "";
+    visible.forEach((i) => {
+      const wrap = document.createElement("div");
+      wrap.className = "poll-bar";
+      wrap.innerHTML = `<span class="pct">${pcts[i]}%</span><div class="bar" style="height:0"></div><span class="lab">${letters[i]}</span>`;
+      bars.appendChild(wrap);
+      requestAnimationFrame(() => { wrap.querySelector(".bar").style.height = Math.max(8, (pcts[i] / maxPct) * 130) + "px"; });
+    });
+    openPopup($("poll-popup"));
+    sfx("click");
+  });
+
+  llPhone.addEventListener("click", () => {
+    if (usedLL.phone || locked) return;
+    usedLL.phone = true; llPhone.classList.add("used"); llPhone.disabled = true;
+
+    const visible = optionEls.map((el, i) => i).filter((i) => !optionEls[i].classList.contains("hide"));
+    const letters = ["A", "B", "C", "D"];
+    // friend is right ~70% of the time
+    let pick = correctIdx;
+    if (Math.random() > 0.7) {
+      const wrong = visible.filter((i) => i !== correctIdx);
+      if (wrong.length) pick = wrong[Math.floor(Math.random() * wrong.length)];
     }
-    let dt = (now - lastTime) / 1000;
-    lastTime = now;
-    if (dt > 0.05) dt = 0.05; // clamp big frame gaps (tab switch)
+    const conf = pick === correctIdx
+      ? ["I'm pretty sure", "Almost certain it's", "Yes — go with"][Math.floor(Math.random() * 3)]
+      : ["I think, but not 100% sure, it's", "Maybe try", "I'd guess"][Math.floor(Math.random() * 3)];
+    const txt = qs[level].opts[pick].text;
+    $("phone-text").innerHTML = `Your friend says:<br><br>"${conf} <b>${letters[pick]}: ${txt}</b>."`;
+    openPopup($("phone-popup"));
+    sfx("click");
+  });
 
-    update(dt);
-    if (state === STATE.PLAY) draw();
-    requestAnimationFrame(loop);
+  // ---------- Popups ----------
+  function openPopup(p) { paused = true; p.classList.remove("hidden"); }
+  document.querySelectorAll("[data-close]").forEach((b) =>
+    b.addEventListener("click", () => {
+      b.closest(".popup").classList.add("hidden");
+      if (!locked) paused = false;
+    })
+  );
+
+  $("quit-btn").addEventListener("click", quit);
+  $("again-btn").addEventListener("click", () => show(homeScreen));
+  $("home-btn").addEventListener("click", () => show(homeScreen));
+
+  // ---------- Sound (Web Audio, no files) ----------
+  let ac = null;
+  function sfx(type) {
+    try {
+      if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.connect(g); g.connect(ac.destination);
+      const t = ac.currentTime;
+      const map = {
+        click:   { type: "square",   f: 440, f2: 520, d: 0.08, v: 0.04 },
+        correct: { type: "triangle", f: 660, f2: 990, d: 0.25, v: 0.06 },
+        wrong:   { type: "sawtooth", f: 300, f2: 90,  d: 0.4,  v: 0.07 },
+        win:     { type: "triangle", f: 880, f2: 1320,d: 0.5,  v: 0.07 },
+        lose:    { type: "sawtooth", f: 260, f2: 70,  d: 0.5,  v: 0.07 },
+      }[type] || {};
+      o.type = map.type; o.frequency.setValueAtTime(map.f, t);
+      o.frequency.exponentialRampToValueAtTime(map.f2, t + map.d);
+      g.gain.setValueAtTime(map.v, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + map.d + 0.05);
+      o.start(t); o.stop(t + map.d + 0.06);
+    } catch (_) {}
   }
 
-  // ---------- Boot ----------
-  resize();
-  reset();
-  // Idle animation on the start screen
-  (function idle() {
-    if (state === STATE.START) {
-      draw();
-      requestAnimationFrame(idle);
-    }
-  })();
+  // start on the category screen
+  show(homeScreen);
 })();
