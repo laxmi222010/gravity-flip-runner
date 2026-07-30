@@ -21,6 +21,17 @@
     canvas.width = Math.round(W * DPR);
     canvas.height = Math.round(H * DPR);
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    // Keep the flip feel consistent no matter how tall the screen is
+    GRAVITY = Math.max(2000, H * 5.2);
+
+    // When not mid-run (menu / game-over), keep the player parked on its
+    // surface and refresh the starfield for the new dimensions.
+    if (player && state !== STATE.PLAY) {
+      player.x = W * 0.22;
+      player.y = player.gDir === 1 ? H - GROUND - PH : GROUND;
+      makeStars();
+    }
   }
   window.addEventListener("resize", resize);
 
@@ -42,7 +53,7 @@
   // ---------- Game constants ----------
   const GROUND = 46;          // thickness of floor / ceiling band
   const PW = 34, PH = 34;     // player size
-  const GRAVITY = 2600;       // px / s^2
+  let GRAVITY = 2600;         // px / s^2 — recalculated per screen height in resize()
   const START_SPEED = 330;    // px / s
   const MAX_SPEED = 680;
   const ACCEL = 6;            // speed gained per second
